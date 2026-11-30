@@ -2,7 +2,9 @@
 NZ CAA (New Zealand Civil Aviation Authority) aircraft register parser.
 
 Downloads and parses the NZ CAA aircraft register CSV into a local SQLite database.
-The CSV is a direct download (~945KB), no ZIP extraction needed.
+The CSV is a direct download (~945KB), no ZIP extraction needed.  It is kept in
+the working folder as Aircraft-Register-for-website.csv (see NZ_CAA_CSV) and
+used whenever the download is blocked.
 
 CSV columns (mapped by header name):
   Model Category, Registration Mark, Registered on, Manufacturer, Model,
@@ -13,6 +15,7 @@ CSV columns (mapped by header name):
 import csv
 import os
 import sqlite3
+from datetime import datetime
 from .utils import title_case, download_file, safe_delete, ProgressReporter
 from .config import Settings
 
@@ -20,29 +23,81 @@ from .config import Settings
 BATCH_SIZE = 10000
 
 
+NZ_CAA_REGISTER_PAGE = (
+    "https://www.aviation.govt.nz/aircraft/aircraft-registration/"
+    "aircraft-register-search/")
+
+# Kept under the site's own file name, so a copy saved from a browser into
+# the working folder is picked up as-is.  This file is never deleted: it is
+# only ever replaced by a newer CSV, and it is what gets parsed whenever a
+# new one can't be downloaded.
+NZ_CAA_CSV = "Aircraft-Register-for-website.csv"
+_LEGACY_CSV = "nz_caa_register.csv"
+
+
+def _is_html(path: str) -> bool:
+    with open(path, 'r', encoding='utf-8-sig', errors='replace') as f:
+        return '<html' in f.read(512).lower()
+
+
+def nz_caa_csv_path(settings: Settings) -> str:
+    """Path of the kept register CSV, adopting a pre-rename copy if needed."""
+    path = os.path.join(settings.work_dir, NZ_CAA_CSV)
+    legacy = os.path.join(settings.work_dir, _LEGACY_CSV)
+    if not os.path.exists(path) and os.path.exists(legacy):
+        try:
+            os.replace(legacy, path)
+        except OSError:
+            return legacy
+    return path
+
+
 def download_nz_caa(settings: Settings) -> bool:
-    """Download the NZ CAA aircraft register CSV."""
-    dest = os.path.join(settings.work_dir, "nz_caa_register.csv")
-    if not download_file(settings.nz_caa_url, dest, "Downloading NZ CAA register"):
-        return False
+    """Download the NZ CAA aircraft register CSV.
 
-    # Verify we got a CSV and not an HTML bot-challenge page
+    aviation.govt.nz sits behind Imperva bot protection, which answers
+    scripted requests with an HTML challenge page instead of the CSV.  The
+    download therefore goes to a ``.part`` file and only replaces the kept
+    CSV once a real CSV arrives; otherwise the CSV already in the folder
+    (from an earlier download, or saved there by hand) is used.
+    """
+    dest = nz_caa_csv_path(settings)
+    part = os.path.join(settings.work_dir, NZ_CAA_CSV + ".part")
+    ok = download_file(settings.nz_caa_url, part, "Downloading NZ CAA register")
+    blocked = False
+    if ok:
+        try:
+            blocked = _is_html(part)
+        except OSError as e:
+            print(f"  ERROR: Could not read downloaded NZ CAA file: {e}")
+            ok = False
+    if ok and not blocked:
+        os.replace(part, dest)
+        size_kb = os.path.getsize(dest) / 1024
+        print(f"  NZ CAA download complete ({size_kb:.0f} KB).")
+        return True
+
+    safe_delete(part)
+    if blocked:
+        print("  ERROR: NZ CAA download returned an HTML page (bot protection).")
+
+    # Fall back to the CSV already in the folder, if there is one.
     try:
-        with open(dest, 'r', encoding='utf-8-sig', errors='replace') as f:
-            first_line = f.read(512)
-        if '<html' in first_line.lower():
-            print("  ERROR: NZ CAA download returned an HTML page (bot protection).")
-            print("  Download the CSV manually from the NZ CAA website and place it")
-            print(f"  in: {dest}")
-            safe_delete(dest)
-            return False
-    except OSError as e:
-        print(f"  ERROR: Could not read downloaded NZ CAA file: {e}")
-        return False
+        have_kept = os.path.exists(dest) and not _is_html(dest)
+    except OSError:
+        have_kept = False
+    if have_kept:
+        size_kb = os.path.getsize(dest) / 1024
+        saved = datetime.fromtimestamp(os.path.getmtime(dest)).strftime("%Y-%m-%d")
+        print(f"  Using the NZ CAA CSV already in the folder "
+              f"(saved {saved}, {size_kb:.0f} KB).")
+        return True
 
-    size_kb = os.path.getsize(dest) / 1024
-    print(f"  NZ CAA download complete ({size_kb:.0f} KB).")
-    return True
+    print("  Download the CSV from the NZ CAA aircraft register page in a")
+    print(f"  browser ({NZ_CAA_REGISTER_PAGE}),")
+    print(f"  save it as: {dest}")
+    print("  and run the update again.")
+    return False
 
 
 def parse_nz_caa(settings: Settings) -> bool:
@@ -50,7 +105,7 @@ def parse_nz_caa(settings: Settings) -> bool:
 
     Returns True on success.
     """
-    csv_path = os.path.join(settings.work_dir, "nz_caa_register.csv")
+    csv_path = nz_caa_csv_path(settings)
     if not os.path.exists(csv_path):
         print("  NZ CAA CSV not found. Skipping.")
         return False
@@ -155,7 +210,13 @@ def parse_nz_caa(settings: Settings) -> bool:
     conn.close()
     prog.done()
 
-    safe_delete(csv_path)
+    # The CSV is kept (see NZ_CAA_CSV).  Date the database by its data, not
+    # by this rebuild: when the build fell back to an old CSV, a "now"
+    # timestamp would make the database look fresh and stop the next builds
+    # retrying the download.
+    csv_mtime = os.path.getmtime(csv_path)
+    os.utime(db_path, (csv_mtime, csv_mtime))
+
     print("  NZ CAA database creation complete.")
     return True
 

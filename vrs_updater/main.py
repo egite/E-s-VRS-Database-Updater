@@ -21,7 +21,7 @@ from datetime import datetime
 from .config import Settings, load_settings
 from .faa import download_faa, parse_faa
 from .ccar import parse_ccar
-from .nz_caa import download_nz_caa, parse_nz_caa
+from .nz_caa import download_nz_caa, parse_nz_caa, nz_caa_csv_path
 from .casa import download_casa, parse_casa
 from .opensky import download_opensky, parse_opensky
 from .vrs_merge import update_vrs
@@ -187,7 +187,7 @@ Examples:
         print()
     else:
         print("[Step 3/6] NZ CAA Register - Skipped (using existing)")
-        csv_path = os.path.join(settings.work_dir, "nz_caa_register.csv")
+        csv_path = nz_caa_csv_path(settings)
         if os.path.exists(csv_path) and not os.path.exists(settings.nz_caa_db_path):
             parse_nz_caa(settings)
         print()
