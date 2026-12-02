@@ -455,6 +455,11 @@ def update_vrs(settings: Settings):
     print("  VRS database update complete.")
 
 
+
+# Operator prefixes that carry the date the owner was first found redacted.
+_DATED_PII_TAGS = ("--Old PII", "--Old FAA", "--PII Kit")
+
+
 def _resolve_faa_operator(owner: str, registration: str, manu_kit: str,
                           faa_type: str, ref_lookup: dict,
                           ex: Optional[dict], old_faa_lookup: Dict[str, str],
@@ -479,7 +484,7 @@ def _resolve_faa_operator(owner: str, registration: str, manu_kit: str,
     if ex:
         existing_op = ex.get("Operator", "") or ""
         if existing_op:
-            if existing_op.startswith(("--Old PII", "--Old FAA", "--PII Kit")):
+            if existing_op.startswith(_DATED_PII_TAGS):
                 # Already tagged from a prior run — preserve the original date
                 return existing_op
             if not existing_op.startswith("--PII"):
@@ -1032,8 +1037,13 @@ def _merge_opensky(opensky_db: str, existing: Dict[str, dict],
             # else: keep OpenSky year_built as-is
 
             # Prefer existing operator if available
-            if not operator and ex.get("Operator"):
-                operator = ex["Operator"]
+            # A dated PII tag is kept even when OpenSky names an operator.
+            # Replacing it would make the FAA merge tag the record again
+            # with today's date.
+            ex_operator = ex.get("Operator", "") or ""
+            if ex_operator and (not operator
+                                or ex_operator.startswith(_DATED_PII_TAGS)):
+                operator = ex_operator
 
             # Prefer existing manufacturer/model if available
             if not manufacturer and ex.get("Manufacturer"):
