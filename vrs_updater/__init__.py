@@ -1,5 +1,5 @@
 # E's VRS Database Updater - Python Port
-__version__ = "2.5.1"
+__version__ = "2.5.2"
 
 
 def display_version() -> str:
